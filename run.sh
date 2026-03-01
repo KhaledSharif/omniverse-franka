@@ -1,36 +1,43 @@
 #!/bin/bash
-# Universal Isaac Sim Python script launcher
+# Universal Isaac Lab Python script launcher
 #
 # Usage:
-#   ./run.sh                              # Run franka_keyboard_control.py
-#   ./run.sh --enable-recording          # Run with recording enabled
-#   ./run.sh replay.py demos/file.npz    # Run replay script
-#   ./run.sh train_bc.py demos/file.npz  # Run training script
+#   ./run.sh scripts/train.py --headless --num_envs 4096
+#   ./run.sh scripts/play.py --checkpoint logs/rsl_rl/.../model_3000.pt
+#   ./run.sh scripts/teleop.py
+#   ./run.sh -c "import gymnasium as gym; ..."   # Run inline Python
 
-ISAAC_PYTHON=~/Downloads/isaac-sim-standalone-5.0.0-linux-x86_64/python.sh
+ISAACLAB_PATH=~/Repositories/IsaacLab
+ISAACLAB_SH="$ISAACLAB_PATH/isaaclab.sh"
 
-# Check if Isaac Sim Python exists
-if [ ! -f "$ISAAC_PYTHON" ]; then
-    echo "Error: Isaac Sim Python not found at $ISAAC_PYTHON"
-    echo "Please update the ISAAC_PYTHON variable in this script to point to your Isaac Sim installation."
+# Add project root to PYTHONPATH so 'tasks' package is importable
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export PYTHONPATH="$SCRIPT_DIR:$PYTHONPATH"
+
+# Check if Isaac Lab exists
+if [ ! -f "$ISAACLAB_SH" ]; then
+    echo "Error: Isaac Lab not found at $ISAACLAB_SH"
+    echo "Please update the ISAACLAB_PATH variable in this script to point to your Isaac Lab installation."
     exit 1
 fi
 
-# Determine which script to run
+# Run with Isaac Lab's Python
 if [ $# -gt 0 ] && [[ "$1" == *.py ]]; then
-    # First arg is a .py file - run that script with remaining args
     SCRIPT="$1"
     shift
-
-    # If script doesn't exist as-is, try src/ directory
-    if [ ! -f "$SCRIPT" ]; then
-        SCRIPT="src/$SCRIPT"
-    fi
-
-    echo "Running $SCRIPT with Isaac Sim's Python..."
-    $ISAAC_PYTHON "$SCRIPT" "$@"
+    echo "Running $SCRIPT with Isaac Lab's Python..."
+    "$ISAACLAB_SH" -p "$SCRIPT" "$@"
+elif [ $# -gt 0 ] && [[ "$1" == "-c" ]]; then
+    shift
+    "$ISAACLAB_SH" -p -c "$@"
+elif [ $# -gt 0 ] && [[ "$1" == "-m" ]]; then
+    shift
+    "$ISAACLAB_SH" -p -m "$@"
 else
-    # No .py file specified - run main app with all args
-    echo "Running Franka keyboard control with Isaac Sim's Python..."
-    $ISAAC_PYTHON src/franka_keyboard_control.py "$@"
+    echo "Usage:"
+    echo "  ./run.sh scripts/train.py [args]    # Train PPO agent"
+    echo "  ./run.sh scripts/play.py [args]     # Evaluate trained policy"
+    echo "  ./run.sh scripts/teleop.py [args]   # Keyboard teleoperation"
+    echo "  ./run.sh -c 'python code'           # Run inline Python"
+    echo "  ./run.sh -m module [args]            # Run Python module"
 fi

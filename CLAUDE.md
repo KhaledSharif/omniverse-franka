@@ -2,7 +2,7 @@
 
 ## Overview
 
-Franka Panda robot keyboard teleoperation in NVIDIA Isaac Sim 5.0.0 with demonstration recording for imitation learning and RL training.
+Franka Panda robot pick-and-place task built on NVIDIA Isaac Lab using `ManagerBasedRLEnv`. Trained with RSL-RL (GPU-optimized PPO). Supports keyboard teleoperation via Isaac Lab's `Se3Keyboard`.
 
 ## Running Tests
 
@@ -15,105 +15,112 @@ Franka Panda robot keyboard teleoperation in NVIDIA Isaac Sim 5.0.0 with demonst
 ./run_tests.sh --cov              # With coverage
 ```
 
-**Why:** This project depends on Isaac Sim's bundled Python environment (`~/Downloads/isaac-sim-standalone-5.0.0-linux-x86_64/python.sh`) which includes NumPy and other dependencies configured for Isaac Sim. Using system Python will fail due to missing or incompatible packages.
+**Why:** This project depends on Isaac Lab's Python environment (`~/Repositories/IsaacLab/isaaclab.sh -p`) which includes PyTorch, Isaac Sim, and other dependencies. Using system Python will fail.
 
 ## Shell Scripts
 
 | Script | Purpose |
 |--------|---------|
-| `./run.sh` | Universal launcher - runs any Python script with Isaac Sim's Python |
-| `./run.sh --enable-recording` | Run teleoperation with recording enabled |
-| `./run.sh replay.py <demo.npz>` | Replay/inspect recorded demos |
-| `./run.sh train_bc.py <demo.npz>` | Train behavioral cloning model |
-| `./run.sh train_rl.py` | Train PPO agent (add `--headless` for faster training) |
-| `./run.sh eval_policy.py <model.zip>` | Evaluate trained RL policy |
+| `./run.sh scripts/train.py` | Train PPO agent (add `--headless --num_envs 4096`) |
+| `./run.sh scripts/play.py` | Evaluate trained policy (requires `--checkpoint`) |
+| `./run.sh scripts/teleop.py` | Keyboard teleoperation |
 | `./run_tests.sh` | Run pytest tests |
 
-All scripts use Isaac Sim's Python interpreter.
+All scripts use Isaac Lab's Python interpreter.
 
 ## RL Training Workflow
 
 ```bash
-# 1. Record demonstrations
-./run.sh --enable-recording
+# 1. Train PPO
+./run.sh scripts/train.py --headless --num_envs 4096
 
-# 2. Train PPO with BC warmstart
-./run.sh train_rl.py --headless --bc-warmstart demos/recording.npz --timesteps 500000
+# 2. Monitor training
+tensorboard --logdir logs/rsl_rl/franka_pick_place/
 
-# 3. Monitor training
-tensorboard --logdir runs/
+# 3. Evaluate trained policy
+./run.sh scripts/play.py --checkpoint logs/rsl_rl/franka_pick_place/<run>/model_3000.pt
 
-# 4. Evaluate trained policy
-./run.sh eval_policy.py models/ppo_franka.zip --episodes 100
+# 4. Keyboard teleoperation
+./run.sh scripts/teleop.py
 ```
 
 ## Project Structure
 
 ```
-src/
-  franka_keyboard_control.py      # Main application + all classes
-  franka_rl_env.py                # Gymnasium RL environment wrapper
-  train_rl.py                     # PPO training with BC warmstart
-  eval_policy.py                  # Policy evaluation script
-  train_bc.py                     # Behavioral cloning training
-  replay.py                       # Demo playback script
-  test_franka_keyboard_control.py # 201 tests for main controller
-  test_franka_rl_env.py           # 59 tests for RL environment
-demos/                            # Recorded demonstration files (.npz)
-models/                           # Trained model files (.zip, .pt)
-runs/                             # TensorBoard logs
+tasks/
+  __init__.py                          # Package init
+  pick_place_env_cfg.py                # Base env config (scene, obs, rewards, terms)
+  mdp/
+    __init__.py                        # Re-exports isaaclab.envs.mdp + custom terms
+    observations.py                    # object_position_in_robot_root_frame
+    rewards.py                         # object_is_lifted, object_ee_distance, etc.
+    terminations.py                    # object_reached_goal
+  config/
+    __init__.py                        # gym.register calls
+    franka_ik_rel_env_cfg.py           # Franka + DiffIK + cube config
+    agents/
+      __init__.py
+      rsl_rl_ppo_cfg.py               # RSL-RL PPO hyperparameters
+scripts/
+  train.py                             # RSL-RL training script
+  play.py                              # Policy evaluation script
+  teleop.py                            # Keyboard teleoperation script
+logs/                                  # TensorBoard + model checkpoints
 ```
 
-## Key Classes
+## Key Architecture
 
-### In `src/franka_keyboard_control.py`:
-- **FrankaKeyboardController** - Main controller with keyboard input and simulation loop
-- **TUIRenderer** - Rich terminal UI with robot state and recording status
-- **SceneManager** - Spawns cube/goal marker (uses real Isaac Sim primitives or mocks)
-- **DemoRecorder** - Records (obs, action, reward, done) transitions
-- **DemoPlayer** - Loads and iterates recorded demonstrations
-- **ActionMapper** - Maps keyboard input to 7D action vectors
-- **ObservationBuilder** - Builds 23D observation vectors
-- **RewardComputer** - Computes dense/sparse rewards
+### Environment: `ManagerBasedRLEnv`
+Isaac Lab's config-driven environment. All MDP components are specified as config dataclasses:
+- **Scene**: `PickPlaceSceneCfg` — Franka robot, cube object, ground plane, EE frame sensor
+- **Actions**: `DifferentialInverseKinematicsActionCfg` (arm) + `BinaryJointPositionActionCfg` (gripper)
+- **Observations**: joint pos/vel, object position in robot frame, goal pose, last action (~30D)
+- **Rewards**: reaching, lifting, goal tracking (coarse + fine), task-complete bonus, action/joint penalties
+- **Terminations**: time-out, object dropping, object reached goal
 
-### In `src/franka_rl_env.py`:
-- **FrankaPickPlaceEnv** - Gymnasium environment for RL training (compatible with Stable-Baselines3)
+### Custom MDP Terms (in `tasks/mdp/`)
+- `object_position_in_robot_root_frame()` — object pos in robot body frame
+- `object_is_lifted()` — binary reward for lifting above threshold
+- `object_ee_distance()` — tanh-kernel reward for EE→object distance
+- `object_goal_distance()` — tanh-kernel reward for object→goal distance
+- `object_reached_goal_bonus()` — sparse bonus when object within threshold of goal
+- `object_reached_goal()` — termination when object reaches goal
 
-## Teleoperation Controls
+### Gym Environments
+- `Isaac-PickPlace-Cube-Franka-IK-Rel-v0` — training (4096 envs)
+- `Isaac-PickPlace-Cube-Franka-IK-Rel-Play-v0` — play/teleop (50 envs, no obs corruption)
 
-### Universal Controls (both modes)
-- **Tab** - Switch between joint/end-effector mode
-- **Esc** - Exit
-- **R** - Reset to home position
-- **C** - Spawn random cube (falls from 2m height)
+## Teleoperation Controls (Se3Keyboard)
 
-### Recording Controls
-- **`** (backtick) - Toggle recording on/off
-- **[** - Mark episode as success and finalize
-- **]** - Mark episode as failure and finalize
+- **W/S** — move forward/backward (X)
+- **A/D** — move left/right (Y)
+- **Q/E** — move up/down (Z)
+- **Z/X** — roll
+- **T/G** — pitch
+- **C/V** — yaw
+- **K** — toggle gripper
+- **R** — reset environment
+- **ESC** — exit
 
-Recording automatically saves every 5 seconds to `demos/recording_TIMESTAMP.npz`.
-On exit (Esc), any pending data is auto-saved and finalized.
+## Observation Space (~30D)
 
-## Observation Space (23D)
+- Joint positions relative (7)
+- Joint velocities relative (7)
+- Object position in robot frame (3)
+- Target object pose command (6)
+- Last action (7-8)
 
-- Joint positions (7)
-- End-effector position (3) and orientation (4 quaternion)
-- Gripper width (1)
-- Cube position (3)
-- Goal position (3)
-- Cube grasped flag (1)
-- Distance to cube (1)
+## Action Space (7-8D)
 
-## Action Space (7D)
-
-- End-effector velocity: dx, dy, dz (3)
-- End-effector angular velocity: droll, dpitch, dyaw (3)
-- Gripper command (1)
+- End-effector relative pose: dx, dy, dz, droll, dpitch, dyaw (6)
+- Gripper command: binary open/close (1)
 
 ## Development Notes
 
-- Mock objects in SceneManager include `name` attribute (required by Isaac Sim's `world.scene.add()`)
-- Tests mock Isaac Sim imports to run without GPU/simulator
-- Isaac Sim primitives: `DynamicCuboid`, `VisualCuboid` from `isaacsim.core.api.objects`
-- Install RL dependencies: `./run.sh -m pip install stable-baselines3 tensorboard imitation`
+- Isaac Lab path: `~/Repositories/IsaacLab`
+- All isaaclab imports only work inside Isaac Lab's Python environment
+- Pyright errors for isaaclab imports are expected in IDE — code runs correctly via `./run.sh`
+- RSL-RL PPO config: [256, 128, 64] network, 3000 iterations, lr=1e-4 adaptive
+- Home position: `[0.0, -1.0, 0.0, -2.2, 0.0, 2.4, 0.8, 0.04, 0.04]`
+- Cube: 4cm green cube on ground plane at [0.45, 0, 0.02]
+- Goal workspace: x=[0.3, 0.6], y=[-0.3, 0.3], z=[0.02, 0.20]
