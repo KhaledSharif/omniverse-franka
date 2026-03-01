@@ -37,6 +37,7 @@ models/*.pt
 models/*.pth
 models/*.zip
 !models/.gitkeep
+/logs
 
 # Temporary files
 *.tmp
